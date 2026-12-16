@@ -63,3 +63,17 @@ def test_drift_command_exit_code(settings_env, capsys):
     assert drift_main() == 1
     assert "DÉRIVE" in capsys.readouterr().out
     log.unlink()
+
+
+def test_drift_on_the_last_readings_only(settings_env):
+    """200 normaux puis 40 chauds : noyés dans tout le journal, visibles dans les 40 derniers."""
+    log = settings_env / "logs" / "predictions.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    normal = make_dataset(200, seed=1)
+    hot = make_dataset(40, seed=2)
+    hot["temperature_c"] += 15
+    lines = normal.to_json(orient="records", lines=True) + hot.to_json(orient="records", lines=True)
+    log.write_text(lines, encoding="utf-8")
+    assert drift_main() == 0                    # écart ≈ 0,25 sur tout le journal
+    assert drift_main(["--last", "40"]) == 1    # écart ≈ 1,5 sur les 40 derniers
+    log.unlink()
