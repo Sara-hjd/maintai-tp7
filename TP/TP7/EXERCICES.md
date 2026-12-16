@@ -215,3 +215,162 @@ de 30 (`MIN_ROWS`).
 Compromis : deux fenêtres, une courte (1 h) pour réagir vite, une longue (24 h) pour confirmer.
 
 ---
+## Exercice 6 · La requête la plus lente
+
+Code ajouté dans `maintai/monitoring.py` (`RequestStats`) :
+
+```python
+        self.max_ms = 0.0            # la requête la plus lente depuis le démarrage
+    ...
+        self.max_ms = max(self.max_ms, ms)
+    ...
+            "max_latency_ms": round(self.max_ms, 1),
+```
+
+Test ajouté dans `tests/test_monitoring.py` :
+
+```python
+def test_stats_report_the_slowest_request():
+    stats = RequestStats()
+    for ms in (2, 3, 40, 2.5):
+        stats.record(200, ms)
+    summary = stats.summary()
+    assert summary["mean_latency_ms"] == 11.9   # (2 + 3 + 40 + 2,5) / 4 = 11,875
+    assert summary["max_latency_ms"] == 40.0
+```
+
+```
+$ python -m pytest -q
+52 passed in 12.11s
+```
+
+**(a)** Prévu : maximum **loin** de la moyenne (≈ 2 ms de moyenne, 10 à 50 ms de maximum) ; la plus lente sera la
+**première** prédiction.
+
+**(b)** Image reconstruite (`docker compose up -d --build`, compteurs remis à zéro), puis `simulate --n 100` et `/stats` :
+
+```
+100 relevés envoyés à http://localhost:8010 : 9 alertes
+{"requests":100,"errors":0,"mean_latency_ms":2.0,"max_latency_ms":12.3,"by_status":{"200":100}}
+```
+
+Les trois premières lignes de `docker compose logs api` :
+
+```
+api-1  | 2026-12-16 16:41:54,935 INFO POST /v1/predict 200 12.3 ms     <- la 1re prédiction : la plus lente
+api-1  | 2026-12-16 16:41:54,939 INFO POST /v1/predict 200 2.7 ms
+api-1  | 2026-12-16 16:41:54,943 INFO POST /v1/predict 200 2.3 ms
+```
+
+Calculé sur les 100 lignes du journal : médiane 1,8 ms, **p95 2,5 ms**, moyenne 2,0 ms, maximum 12,3 ms ; les quatre
+suivantes ne dépassent pas 3,1 ms.
+
+**Écart avec la prédiction :** le sens est bon (maximum = 6 fois la moyenne, et c'est bien la 1ʳᵉ requête), mais le
+maximum est plus petit que prévu (12 ms et non 40). La première prédiction paie l'« échauffement » : premier appel à
+pandas et à scikit-learn, premières allocations, imports paresseux. Ensuite tout est en mémoire.
+
+**(c)** Le chiffre qui montre « parfois c'est lent » est **`max_latency_ms`** : la moyenne (2,0 ms) **cache** un pic,
+car 99 requêtes rapides l'écrasent (12,3 ms ne pèse que 0,1 ms dans la moyenne).
+
+Mais le maximum n'est qu'**une** requête : un seul incident (démarrage, pause du ramasse-miettes) le fixe pour
+toujours, et il ne redescend jamais. On préfère un **centile** : p95 = 2,5 ms veut dire « 95 % des requêtes prennent
+moins de 2,5 ms ». Il décrit ce que vit un utilisateur typique, sans dépendre d'un seul cas extrême.
+
+Pour le calculer, il faut **garder les durées elles-mêmes** (au moins les N dernières, ou un histogramme par
+tranches), pas seulement leur somme et leur maximum : un centile ne se calcule pas à partir d'une moyenne.
+`RequestStats` ne garde aujourd'hui que `total_ms` et `max_ms`.
+
+---
+## Exercice 8 · Enquête sur un incident
+
+`data/incident.jsonl` : 300 prédictions d'une machine, un relevé toutes les 5 minutes, du 24/11 6 h au 25/11 7 h (UTC).
+
+**(a) Trois explications possibles, et le chiffre qui confirmerait chacune** (écrites avant l'analyse) :
+
+| Explication | Chiffre qui la confirmerait |
+|---|---|
+| 1. La machine s'use ou chauffe vraiment | plusieurs capteurs montent **ensemble** (température *et* vibration), progressivement |
+| 2. Un capteur dérive, se décale ou se desserre | **un seul** capteur change, d'un coup (marche) ou en rampe régulière ; les autres restent au niveau du jour |
+| 3. La nuit, la machine change de régime | `load_pct` moyen plus élevé la nuit ; les relevés sont normaux pour ce régime mais rares à l'entraînement |
+
+**(b) `drift`** (journal copié dans un dossier, `MAINTAI_LOG_DIR` pointé dessus) :
+
+```
+== drift
+300 relevés reçus, comparés à 5000 relevés d'entraînement
+  temperature_c    écart  0.04   ok
+  vibration_mm_s   écart  0.66   DÉRIVE
+  load_pct         écart  0.00   ok
+  runtime_hours    écart  0.00   ok
+Dérive sur : vibration_mm_s. Vérifiez les capteurs, puis réentraînez si besoin.          code : 1
+== drift --last 100           (les 8 dernières heures)
+  vibration_mm_s   écart  1.60   DÉRIVE      (température 0.05, charge 0.07, heures 0.10)
+== drift --last 36            (les 3 dernières heures)
+  vibration_mm_s   écart  1.87   DÉRIVE      (température 0.05, charge 0.09, heures 0.13)
+```
+
+Avec pandas, `python scripts/incident.py` (`resample("1h", on="time")`) ; entraînement : vibration 3,00 ± 2,13 mm/s,
+température 59,8 ± 10, charge 60,4 :
+
+```
+           n  temperature_c  vibration_mm_s  load_pct  runtime_hours  proba  alertes_pct
+24 06:00  12          61.79            2.69     55.75       12373.83   0.14     17.0
+24 07:00  12          59.27            3.32     63.27       12304.92   0.17     17.0
+24 08:00  12          55.74            3.00     70.76       10031.92   0.12     17.0
+24 09:00  12          58.23            3.51     51.41        8210.25   0.09      8.0
+24 10:00  12          62.04            2.79     64.55        9217.17   0.15     17.0
+24 11:00  12          61.42            2.87     61.88        8796.92   0.15     17.0
+24 12:00  12          62.29            3.25     64.24        9312.75   0.13      8.0
+24 13:00  12          61.84            2.66     61.08        8942.25   0.15     17.0
+24 14:00  12          58.69            2.61     52.62        8790.25   0.10      8.0
+24 15:00  12          62.42            2.77     58.12       11071.17   0.11      8.0
+24 16:00  12          58.08            2.64     67.12        9112.08   0.10     17.0
+24 17:00  12          61.10            2.02     47.06       12415.33   0.09     17.0
+24 18:00  12          59.85            3.78     50.90        8944.92   0.13     17.0
+24 19:00  12          63.79            3.73     55.55       10442.83   0.16     17.0
+24 20:00  12          60.29            4.08     67.51        7847.33   0.26     33.0
+24 21:00  12          56.42            6.59     66.00        7377.50   0.40     50.0
+24 22:00  12          59.81            6.36     60.29        7936.75   0.44     58.0
+24 23:00  12          61.08            6.25     64.40       11549.83   0.46     50.0
+25 00:00  12          57.52            5.56     68.89       10108.00   0.32     33.0
+25 01:00  12          59.50            5.82     58.45       11706.17   0.36     50.0
+25 02:00  12          61.75            6.57     67.99       10230.25   0.54     58.0
+25 03:00  12          64.64            6.09     57.20       10653.92   0.40     50.0
+25 04:00  12          58.48            7.05     55.38       10126.75   0.55     67.0
+25 05:00  12          62.28            6.27     54.03       10378.58   0.39     42.0
+25 06:00  12          57.12            7.62     65.52       11667.42   0.56     67.0
+
+avant 20 h : n=168  vibration moy 2.97 σ 1.87 min 0.20  | température 60.47  charge 58.88  | alertes 14% (24)
+après 21 h : n=120  vibration moy 6.42 σ 2.64 min 3.25  | température 59.86  charge 61.82  | alertes 52% (63)
+```
+
+« Beaucoup d'alertes cette nuit » est exact : **67 des 91 alertes** tombent après 20 h ; la part d'alertes passe de
+8–17 % par heure le jour à **33–67 %** la nuit (52 % en moyenne après 21 h, contre 14 % avant 20 h).
+
+**Écart avec la prédiction.** J'attendais une dérive de **température** (comme aux exercices 2–3) : c'est la
+**vibration** qui dérive (écart 0,66 sur la journée, 1,87 sur les 3 dernières heures). La température reste à
+0,04 σ : l'explication 1 « elle chauffe » tombe. La charge reste à 59–62 % jour et nuit : l'explication 3 tombe.
+
+**(c) Usure de la machine ou capteur ?** Les chiffres désignent d'abord le **capteur de vibration** :
+- **Forme du changement :** une **marche**, pas une rampe. La vibration reste vers 3 mm/s toute la journée, bascule
+  entre 20 h et 21 h, puis reste à un **plateau** vers 6–6,5 mm/s (moyennes sur 3 h : 6,40 ; 5,98 ; 6,47). Une usure
+  (roulement, désalignement) progresse sur des jours ou des semaines. De plus, toute la distribution est **décalée**
+  d'environ +3,4 mm/s : le minimum passe de 0,20 à 3,25 et la moyenne de 2,97 à 6,42, l'écart-type change peu. On
+  dirait un **décalage d'offset**, typique d'un capteur desserré, déplacé ou mal recalibré.
+- **Autres capteurs :** une vraie hausse de vibration d'origine mécanique s'accompagne de frottements, donc de
+  **chaleur**. Or la température reste à 59,9 °C (60,5 le jour) et la charge ne change pas. La machine ne travaille
+  ni plus fort ni plus chaud : seul ce capteur a changé.
+
+Le modèle, lui, fait son travail : avec +3,4 mm/s sur chaque relevé, la probabilité de panne monte (0,13 → 0,45 en
+moyenne) et les alertes suivent. Le problème est **en amont du modèle**, pas dans le modèle. Point à surveiller : la
+dernière heure (7,62 mm/s) est la plus haute ; si la hausse continue, l'hypothèse mécanique revient.
+
+**Note pour la maintenance (cinq lignes)**
+
+> Machine X, nuit du 24 au 25/11 : 67 des 91 alertes de la journée sont tombées après 20 h (jusqu'à 67 % des relevés par heure).
+> Cause probable : le **capteur de vibration**, dont toutes les mesures sont décalées d'environ +3,4 mm/s depuis 20–21 h (marche brusque, puis plateau).
+> La température (≈ 60 °C) et la charge (≈ 60 %) sont restées normales : rien n'indique une surchauffe ni une surcharge.
+> À faire : vérifier la fixation et l'étalonnage du capteur, le comparer à une mesure portable ; si l'écart se confirme, le refixer ou le remplacer.
+> Si la vibration est confirmée par la mesure portable, inspecter roulements et alignement. Ne pas réentraîner le modèle sur ces données.
+
+---
