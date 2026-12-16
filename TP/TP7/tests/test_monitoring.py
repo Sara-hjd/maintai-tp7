@@ -5,6 +5,7 @@ import logging
 from maintai.dataset import make_dataset
 from maintai.drift import drift_report, mean_shift
 from maintai.drift import main as drift_main
+from maintai.monitoring import RequestStats
 
 READING = {"temperature_c": 72.5, "vibration_mm_s": 6.1, "load_pct": 85.0, "runtime_hours": 15000}
 KEY = {"X-API-Key": "test-key"}
@@ -63,3 +64,26 @@ def test_drift_command_exit_code(settings_env, capsys):
     assert drift_main() == 1
     assert "DÉRIVE" in capsys.readouterr().out
     log.unlink()
+
+
+def test_drift_on_the_last_readings_only(settings_env):
+    """200 normaux puis 40 chauds : noyés dans tout le journal, visibles dans les 40 derniers."""
+    log = settings_env / "logs" / "predictions.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    normal = make_dataset(200, seed=1)
+    hot = make_dataset(40, seed=2)
+    hot["temperature_c"] += 15
+    lines = normal.to_json(orient="records", lines=True) + hot.to_json(orient="records", lines=True)
+    log.write_text(lines, encoding="utf-8")
+    assert drift_main() == 0                    # écart ≈ 0,25 sur tout le journal
+    assert drift_main(["--last", "40"]) == 1    # écart ≈ 1,5 sur les 40 derniers
+    log.unlink()
+
+
+def test_stats_report_the_slowest_request():
+    stats = RequestStats()
+    for ms in (2, 3, 40, 2.5):
+        stats.record(200, ms)
+    summary = stats.summary()
+    assert summary["mean_latency_ms"] == 11.9   # (2 + 3 + 40 + 2,5) / 4 = 11,875
+    assert summary["max_latency_ms"] == 40.0
