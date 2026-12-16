@@ -116,8 +116,8 @@ tournent, et l'erreur ne ressort que comme **un test en échec parmi d'autres**,
 de tests, leur run serait entièrement vert, car GitHub exécute `ci.yml` tel quel sans le juger. À l'inverse, A
 (étape `pip install` rouge : dossier introuvable) et D (« Invalid workflow file », aucun job) se voient au premier coup d'œil.
 - **C** (`refs/heads/v`) : sur une PR, « Publier l'image » est *skipped*, comme avec le bon fichier. Le jour d'un tag,
-  `github.ref` vaut `refs/tags/v0.5.0` : la condition est encore fausse, l'étape encore *skipped*, le run vert…
-  et **aucune image n'est publiée**. On le découvre au déploiement (`docker compose up` : `manifest unknown`).
+  `github.ref` vaut `refs/tags/v0.5.0` : la condition est encore fausse et l'étape encore *skipped* : **aucune image n'est publiée**
+  (seul `test_ci.py` rend le run rouge ; sans lui, tout serait vert). On le découvre au déploiement (`docker compose up` : `manifest unknown`).
 - **B** (sans `needs`) : `test` et `image` démarrent en parallèle. Le jour d'un tag, l'image est **publiée même si
   les tests échouent** : une version cassée part sur ghcr.io avec un tag qui inspire confiance.
 
