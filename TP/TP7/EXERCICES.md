@@ -90,10 +90,31 @@ FAILED tests/test_ci.py::test_image_is_published_only_for_version_tags_without_a
 5 failed, 1 passed in 0.23s
 ```
 
-Variante poussée avec une pull request : **(à compléter : lien de la PR et du run, voir plus bas)**.
+**Variante poussée avec une pull request : B** (branche `exo1-variante-B`, à partir de `main`) :
+PR https://github.com/Sara-hjd/maintai-tp7/pull/5 , run https://github.com/Sara-hjd/maintai-tp7/actions/runs/49859569489
 
-**(c)** Les deux PR d'apparence normale sont **B** et **C** : leur run est vert, car seul `pytest` *sur nos PC*
-(avec `test_ci.py`) voit l'erreur ; GitHub, lui, exécute le fichier tel quel sans le juger.
+```
+conclusion: failure  2026-12-16T17:28:39Z -> 2026-12-16T17:29:57Z
+image  success  début 2026-12-16T17:28:43Z  fin 2026-12-16T17:29:45Z
+test   failure  début 2026-12-16T17:28:43Z  fin 2026-12-16T17:29:56Z
+
+X Run python -m pytest
+FAILED tests/test_ci.py::test_image_is_built_only_after_green_tests - KeyError: 'needs'
+=================== 1 failed, 49 passed, 4 warnings in 9.60s ===================
+```
+
+Les deux jobs démarrent **à la même seconde** (17:28:43) ; `image` finit **vert à 17:29:45**, `test` échoue
+**11 s plus tard**. Sur un tag `v*`, l'image aurait été publiée avant que le moindre test ait rendu son verdict.
+PR fermée sans fusion.
+
+**Écart avec la prédiction :** j'avais prévu un run **vert** pour B. Il est rouge, car la CI lance `pytest`, donc
+aussi `tests/test_ci.py`, qui teste le fichier `ci.yml` lui-même : **la CI se vérifie elle-même**. Sans `test_ci.py`,
+le run aurait été entièrement vert. Il en va de même pour C (son test échoue dans `pytest`).
+
+**(c)** Les deux PR d'apparence normale sont **B** et **C** : le workflow s'exécute normalement, toutes les étapes
+tournent, et l'erreur ne ressort que comme **un test en échec parmi d'autres**, dans `test_ci.py`. Sans ce fichier
+de tests, leur run serait entièrement vert, car GitHub exécute `ci.yml` tel quel sans le juger. À l'inverse, A
+(étape `pip install` rouge : dossier introuvable) et D (« Invalid workflow file », aucun job) se voient au premier coup d'œil.
 - **C** (`refs/heads/v`) : sur une PR, « Publier l'image » est *skipped*, comme avec le bon fichier. Le jour d'un tag,
   `github.ref` vaut `refs/tags/v0.5.0` : la condition est encore fausse, l'étape encore *skipped*, le run vert…
   et **aucune image n'est publiée**. On le découvre au déploiement (`docker compose up` : `manifest unknown`).
@@ -103,8 +124,8 @@ Variante poussée avec une pull request : **(à compléter : lien de la PR et du
 **La plus dangereuse un jour de tag : B.** C ne publie rien (la production reste sur l'ancienne version, testée) ;
 B publie du code non vérifié. A et D, elles, se voient tout de suite (run rouge ou invalide).
 
-**Écart avec la prédiction :** aucun. Les quatre lignes et les tests en échec étaient ceux prévus ; pour D, un seul
-test survit (`test_deploy_compose_pulls_the_published_image`), car il lit `deploy/compose.yaml` et non `ci.yml`.
+**Écart avec la prédiction (en local) :** aucun. Les quatre lignes et les tests en échec étaient ceux prévus ; pour
+D, un seul test survit (`test_deploy_compose_pulls_the_published_image`), car il lit `deploy/compose.yaml` et non `ci.yml`.
 
 ---
 
@@ -215,6 +236,153 @@ de 30 (`MIN_ROWS`).
 Compromis : deux fenêtres, une courte (1 h) pour réagir vite, une longue (24 h) pour confirmer.
 
 ---
+## Exercice 4 · Quelle version tourne ?
+
+Code : `HealthOut` reçoit `version: str` (`maintai/api/schemas.py`), et `/health` renvoie `version=__version__`
+(`maintai/api/main.py`) ; `__version__ = "0.5.2"` dans `maintai/__init__.py`.
+
+**(a)** Prévu : `tests/test_api.py::test_health` échoue, car il compare **toute** la réponse ; après le retour arrière,
+`/health` n'a plus de champ `version`.
+
+```
+$ python -m pytest -q
+E       AssertionError: assert {'status': 'o...ion': '0.5.0'} == {'status': 'o...loaded': True}
+E         Left contains 1 more item:
+E         {'version': '0.5.0'}
+FAILED tests/test_api.py::test_health - AssertionError: assert {'status': 'o....
+1 failed, 51 passed in 11.46s
+```
+
+Test adapté (le contrat garde ses deux champs, avec un troisième) :
+
+```python
+    assert r.json() == {"status": "ok", "model_loaded": True, "version": __version__}
+```
+
+**(b)** PR https://github.com/Sara-hjd/maintai-tp7/pull/4 verte, puis tag `v0.5.2` :
+`Image publiée : ghcr.io/sara-hjd/maintai:v0.5.2`. Sur le PC de déploiement (`~/maintai-prod`) :
+
+```
+--- avant (production en v0.5.0)
+MAINTAI_IMAGE=ghcr.io/sara-hjd/maintai:v0.5.0
+{"status":"ok","model_loaded":true}
+NAME                 IMAGE                             STATUS
+maintai-prod-api-1   ghcr.io/sara-hjd/maintai:v0.5.0   Up 21 minutes
+maintai-prod-ui-1    ghcr.io/sara-hjd/maintai:v0.5.0   Up 21 minutes
+durée : 25.3 s                          (téléchargement de v0.5.2)
+--- après déploiement de v0.5.2
+MAINTAI_IMAGE=ghcr.io/sara-hjd/maintai:v0.5.2
+{"status":"ok","model_loaded":true,"version":"0.5.2"}
+NAME                 IMAGE                             STATUS
+maintai-prod-api-1   ghcr.io/sara-hjd/maintai:v0.5.2   Up 2 seconds
+maintai-prod-ui-1    ghcr.io/sara-hjd/maintai:v0.5.2   Up 2 seconds
+durée : 4.4 s                           (v0.5.0 déjà sur le disque)
+--- après retour arrière à v0.5.0
+MAINTAI_IMAGE=ghcr.io/sara-hjd/maintai:v0.5.0
+{"status":"ok","model_loaded":true}
+NAME                 IMAGE                             STATUS
+maintai-prod-api-1   ghcr.io/sara-hjd/maintai:v0.5.0   Up 3 seconds
+maintai-prod-ui-1    ghcr.io/sara-hjd/maintai:v0.5.0   Up 3 seconds
+```
+
+**Écart avec la prédiction :** aucun. Après le retour arrière, `/health` n'a plus de `version` : c'est le code de
+l'image v0.5.0 qui répond, et il ne connaît pas ce champ. On ne « désinstalle » pas une fonctionnalité, on remet
+l'ancienne image. Paradoxe : c'est justement quand on revient en arrière que `version` manque. L'absence du champ
+signifie donc « 0.5.1 ou plus ancienne », et `docker compose ps` reste la source sûre.
+
+**(c) Fallait-il changer le test ou renoncer au champ ?** Changer le test. **Ajouter** un champ ne casse aucun
+client : un client JSON lit les clés dont il a besoin et ignore les autres. Le test était trop strict : il figeait la
+réponse entière, au lieu du contrat dont les clients dépendent. Le nouveau test garde les deux champs historiques,
+avec les mêmes valeurs.
+
+**Si l'on avait renommé `status`** (par exemple en `state`), le client exposé au **TP3** serait cassé :
+`maintai/client.py` (la classe `MaintaiClient`, importée par l'interface Streamlit et par `simulate`) offre
+`health()`, qui renvoie la réponse de `/health` telle quelle : tout code qui fait `client.health()["status"]`
+lèverait `KeyError`. Le client web
+du **TP2** (`web/index.html`), lui, n'appelle que `/v1/predict` : il ne serait pas touché. Vérifié dans le code
+(`grep`) : aujourd'hui, seul notre `scripts/smoke.sh` lit `/health`, et il lit `model_loaded`. Il faut donc un test
+qui **fixe le contrat** (`status`, `model_loaded`) plutôt que la réponse entière. Ajouter est compatible ; renommer ou
+supprimer ne l'est pas, et demanderait une nouvelle version de l'API (`/v2`) ou une période où les deux noms coexistent.
+
+---
+
+## Exercice 5 · Un test de fumée pour l'image
+
+Script `scripts/smoke.sh` (lancer l'image comme en production, attendre `/health`, vérifier `model_loaded: true`,
+envoyer une prédiction avec la clé), appelé dans le job `image` de `.github/workflows/ci.yml`, **avant** la publication :
+
+```yaml
+      - run: docker build -t maintai:ci .
+      - uses: actions/download-artifact@v8     # le modèle produit par le job test (models/, data/)
+        with:
+          name: maintai-modele
+          path: TP/TP7
+      - name: Test de fumée de l'image
+        run: bash scripts/smoke.sh maintai:ci   # lancer l'image, /health, model_loaded, une prédiction
+      - name: Publier l'image (tags v* seulement)
+```
+
+**(a) Deux erreurs qui laisseraient les 50 tests verts mais l'image en panne :**
+1. une **commande `CMD` fausse** dans le Dockerfile (module mal nommé, mauvais port) : aucun test ne lance cette
+   commande, `test_docker.py` ne vérifie que la présence de `0.0.0.0` et `8000` ;
+2. une **bibliothèque oubliée ou de mauvaise version** dans `requirements-docker.txt` (par exemple `uvicorn` absent) :
+   pytest tourne avec `requirements.txt`, pas avec les bibliothèques de l'image.
+   (Autres cas : un dossier oublié dans un `COPY`, un `.dockerignore` qui exclut du code, une variable `ENV` fausse,
+   comme `MAINTAI_MODELS_DIR`, qui donnerait `model_loaded: false`.)
+
+**(b)** Image correcte, en local puis sur GitHub (PR #4, run 49855874583) :
+
+```
+GET /health -> {"status":"ok","model_loaded":true,"version":"0.5.2"}
+POST /v1/predict -> {"failure_probability":0.9553,"alert":true,"threshold":0.3,"model_version":"2026-12-16T17:12:25Z"}
+Test de fumée réussi : l'image démarre, charge le modèle et prédit.
+```
+
+Puis `maintai.api.main:app` remplacé par `maintai.main:app` dans le Dockerfile. En local :
+
+```
+$ python -m pytest -q
+52 passed in 11.63s
+$ bash scripts/smoke.sh maintai:casse 8020
+ÉCHEC : le conteneur s'est arrêté
+--- journal du conteneur ---
+ERROR:    Error loading ASGI app. Could not import module "maintai.main".
+```
+
+Push (run https://github.com/Sara-hjd/maintai-tp7/actions/runs/49856502928) :
+
+```
+✓ test in 1m29s                 ======= 52 passed, 4 warnings in 14.76s =======
+X image in 1m5s
+  ✓ Run docker build -t maintai:ci .
+  ✓ Run actions/download-artifact@v8
+  X Test de fumée de l'image     ÉCHEC : le conteneur s'est arrêté
+                                 ERROR: Error loading ASGI app. Could not import module "maintai.main".
+  - Publier l'image (tags v* seulement)
+```
+
+Le commit cassé a été annulé (`git revert`), le run est redevenu vert.
+
+**Incident réel pendant l'exercice.** Par erreur, le tag `v0.5.2` a d'abord été posé **sur le commit cassé**
+(run 49857184110). Résultat : `test` vert, **test de fumée rouge**, publication *skipped* ; ghcr.io ne contenait que
+`{"tags":["v0.5.0","v0.5.1"]}`. **Le test de fumée a empêché la publication d'une image en panne.** Sans lui, le run
+aurait été vert et `v0.5.2` aurait été déployable. Le tag a été supprimé puis reposé sur le commit corrigé.
+
+**Écart avec la prédiction :** aucun. pytest reste vert, l'image meurt au démarrage, et seul le test de fumée le voit.
+
+**(c) Pourquoi pytest ne voit-il rien ?** pytest importe `maintai.api.main` **directement en Python** (`TestClient(app)`) :
+il teste le code, pas l'image. La ligne `CMD` du Dockerfile n'est exécutée que par `docker run`, et aucun test ne lance
+l'image (`test_docker.py` lit le Dockerfile comme du texte). L'erreur est dans l'**emballage**, pas dans le code.
+
+**Que coûte l'étape ?** ≈ 2,5 s en local ; sur GitHub, le job `image` passe de **53 s à 1 min 06 s** (≈ 13 s :
+téléchargement de l'artefact, démarrage du conteneur, deux requêtes). Le job tourne en plus sur chaque PR.
+
+**Cela vaut-il la peine ?** Oui : 13 s par run, contre une image en panne publiée sous un tag de version, découverte
+seulement au déploiement chez quelqu'un d'autre. Elle l'a prouvé ici en bloquant une `v0.5.2` cassée. C'est la seule
+étape qui vérifie que **ce qu'on publie** fonctionne, et pas seulement le code dont l'image est faite.
+
+---
+
 ## Exercice 6 · La requête la plus lente
 
 Code ajouté dans `maintai/monitoring.py` (`RequestStats`) :
@@ -281,6 +449,67 @@ tranches), pas seulement leur somme et leur maximum : un centile ne se calcule p
 `RequestStats` ne garde aujourd'hui que `total_ms` et `max_ms`.
 
 ---
+## Exercice 7 · Préproduction, puis production
+
+Travail individuel : les trois PC sont **simulés sur un seul Mac**, avec trois rôles bien séparés.
+
+| Rôle | Dossier | Image | Adresse |
+|---|---|---|---|
+| production | `~/maintai-prod` | `v0.5.0` | `http://192.168.173.118:8020` |
+| préproduction | `~/maintai-preprod` (même `compose.yaml`, même modèle, autre clé) | `v0.5.2` | `http://192.168.173.118:8030` |
+| vérification | le terminal, par l'adresse réseau (pas `localhost`) | — | — |
+
+Une sonde interroge `GET /health` de la **production** toutes les 0,2 s pendant toute la recette et la bascule.
+
+**(a) Deux problèmes que la préproduction révèle et que la CI ne voit pas** (rencontrés aujourd'hui) :
+1. **L'architecture de la machine.** La CI construit et teste l'image sur Linux **amd64**. Sur ce Mac **ARM**,
+   `docker compose up` a échoué : `no matching manifest for linux/arm64/v8 in the manifest list entries`. Il a fallu
+   `platform: linux/amd64` (émulation, plus lente : 71 s pour installer v0.5.1).
+2. **L'environnement réel de la machine.** Les ports 8000 et 8501 étaient **déjà pris** par d'autres programmes, et
+   l'accès dépend du `.env` (image, clé), du modèle copié à côté de `compose.yaml` et du réseau (adresse IP, pare-feu).
+   La CI tourne sur une machine neuve où rien de cela n'existe.
+
+**(b) Quatre critères mesurables, appliqués à la préproduction depuis le PC de vérification :**
+
+| # | Commande | Résultat attendu | Résultat obtenu | ✓ |
+|---|---|---|---|---|
+| C1 | `curl http://IP:8030/health` | `status ok`, `model_loaded true`, `version 0.5.2` | `{"status":"ok","model_loaded":true,"version":"0.5.2"}` | ✓ |
+| C2 | `POST /v1/predict` relevé à risque (85 °C, 9 mm/s, 95 %, 19 000 h), avec et sans clé | HTTP 200 et `alert: true` ; sans clé HTTP 401 | `{"failure_probability":0.9998,"alert":true,...}` [200] ; sans clé : 401 | ✓ |
+| C3 | `simulate --url http://IP:8030 --n 200`, puis `/stats` | `errors: 0`, `mean_latency_ms < 20`, `max_latency_ms < 200` | `{"requests":204,"errors":0,"mean_latency_ms":4.3,"max_latency_ms":88.3,"by_status":{"200":203,"401":1}}` | ✓ |
+| C4 | `docker compose exec api python -m maintai.drift --last 100` (relevés normaux) | « Pas de dérive », code 0 (pas de fausse alarme) | écarts 0,05 / 0,01 / 0,13 / 0,12, « Pas de dérive. », code 0 | ✓ |
+
+**Décision : GO.** Les quatre critères passent : la production passe en v0.5.2 (`MAINTAI_IMAGE=...:v0.5.2`,
+`docker compose up -d` dans `~/maintai-prod`) :
+
+```
+bascule: 17:31:01
+répond: 17:31:06
+{"status":"ok","model_loaded":true,"version":"0.5.2"}
+maintai-prod-api-1   ghcr.io/sara-hjd/maintai:v0.5.2   Up 6 seconds
+```
+
+**(c) La production a-t-elle été interrompue ?** Sonde sur la production (une requête toutes les 0,2 s) :
+
+```
+sonde : 90 ok, 20 échecs
+pendant la recette de la préproduction (17:30:44 -> 17:31:01,9) : 0 échec
+pendant la bascule : 20 échecs consécutifs, de 17:31:02,1 à 17:31:06,4   -> coupure ≈ 4,5 s
+```
+
+Les essais en préproduction **n'ont pas touché** la production (autre « machine », autre port). La seule
+interruption est la **bascule** : `docker compose up -d` arrête l'ancien conteneur avant de démarrer le nouveau, soit
+environ 4,5 s sans réponse. Pour l'éviter, il faudrait deux instances derrière un répartiteur (bascule bleu/vert).
+
+**Écart avec la prédiction :** j'avais prévu « les quatre critères passeront », ce qui est confirmé, et « 1 à 2 s de
+coupure » : il y en a eu **4,5 s**, à cause du démarrage de l'API sous émulation amd64 et du chargement du modèle.
+
+**Si le passage en production devenait automatique, ce serait quel « CD » ?** Le **déploiement continu**
+(*continuous deployment*) : chaque version qui passe la CI **et** les critères de préproduction part en production
+sans action humaine. Aujourd'hui, nous faisons de la **livraison continue** (*continuous delivery*) : la CI produit à
+chaque tag une image prête à déployer, mais un humain décide (GO) et modifie le `.env`.
+
+---
+
 ## Exercice 8 · Enquête sur un incident
 
 `data/incident.jsonl` : 300 prédictions d'une machine, un relevé toutes les 5 minutes, du 24/11 6 h au 25/11 7 h (UTC).
