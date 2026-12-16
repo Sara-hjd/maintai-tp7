@@ -22,4 +22,4 @@ ENV MAINTAI_MODELS_DIR=/app/models \
 
 # 6. Le port de l'API, et la commande lancée par défaut
 EXPOSE 8000
-CMD ["uvicorn", "maintai.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "maintai.main:app", "--host", "0.0.0.0", "--port", "8000"]
